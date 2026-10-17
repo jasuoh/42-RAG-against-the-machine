@@ -1,0 +1,31 @@
+[project]
+name = "42-rag-against-the-machine"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "fire>=0.7.1",
+    "pydantic>=2.14.1",
+    "tqdm>=4.70.1",
+]
+
+# Keep downloaded packages inside the repo (relative to the directory uv is
+# run from, so always run uv from the repo root).
+[tool.uv]
+cache-dir = ".cache/uv"
+
+# Flags required by the subject for `make lint`.
+[tool.mypy]
+warn_return_any = true
+warn_unused_ignores = true
+ignore_missing_imports = true
+disallow_untyped_defs = true
+check_untyped_defs = true
+exclude = ['^\.venv/', '^\.cache/', '^data/']
+
+[dependency-groups]
+dev = [
+    "flake8>=7.4.1",
+    "mypy>=2.4.0",
+]
