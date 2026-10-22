@@ -1,22 +1,16 @@
-"""Tokenization shared by indexing and search.
-
-Index and queries must go through the same function, otherwise their
-tokens do not match.
-"""
-
-from typing import List
+"""Tokenizer used for both indexing and search."""
 
 import bm25s
 
 
-def tokenize(texts: List[str]) -> List[List[str]]:
-    """Split texts into lowercase word tokens without English stopwords.
+def tokenize(texts: list[str]) -> list[list[str]]:
+    """Lowercase and split texts into words, without stopwords.
 
     Args:
-        texts: The texts to tokenize.
+        texts: Texts to tokenize.
 
     Returns:
-        One list of tokens per text.
+        One token list per text.
     """
     tokens = bm25s.tokenize(texts, stopwords="en", return_ids=False,
                             show_progress=False)

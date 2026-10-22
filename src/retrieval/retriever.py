@@ -1,7 +1,6 @@
-"""Searching the saved BM25 index."""
+"""Searching the BM25 index."""
 
 from pathlib import Path
-from typing import List
 
 import bm25s
 
@@ -11,17 +10,14 @@ from src.models import Chunk, MinimalSource
 from src.retrieval.tokenizer import tokenize
 
 
-def load_chunks(path: Path) -> List[Chunk]:
-    """Read the chunks saved by the indexer.
+def load_chunks(path: Path) -> list[Chunk]:
+    """Load the chunks saved by the indexer.
 
     Args:
         path: The chunks.jsonl file.
 
     Returns:
-        The chunks, in the order of the BM25 index.
-
-    Raises:
-        RagError: If the file is missing or corrupted.
+        The chunks in index order.
     """
     try:
         with path.open(encoding="utf-8") as handle:
@@ -32,30 +28,27 @@ def load_chunks(path: Path) -> List[Chunk]:
 
 
 class Retriever:
-    """Lexical retriever over the chunks of the index."""
+    """BM25 search over the indexed chunks."""
 
-    def __init__(self, bm25: bm25s.BM25, chunks: List[Chunk]) -> None:
-        """Wrap a loaded BM25 index and its chunks.
+    def __init__(self, bm25: bm25s.BM25, chunks: list[Chunk]) -> None:
+        """Store the index and its chunks.
 
         Args:
-            bm25: The BM25 index, where document i is chunks[i].
-            chunks: The chunks of the index.
+            bm25: BM25 index, document i is chunks[i].
+            chunks: The chunks.
         """
         self.bm25 = bm25
         self.chunks = chunks
 
     @classmethod
     def load(cls, index_dir: str | Path) -> "Retriever":
-        """Load the index written by the index command.
+        """Load the index from index_dir.
 
         Args:
-            index_dir: The directory given to the index command.
+            index_dir: Directory written by the index command.
 
         Returns:
-            A ready-to-use retriever.
-
-        Raises:
-            RagError: If the index is missing, corrupted or inconsistent.
+            The retriever.
         """
         root = Path(index_dir)
         bm25_dir = root / BM25_DIR
@@ -74,28 +67,25 @@ class Retriever:
                            f"documents, {len(chunks)} chunks), rebuild it")
         return cls(bm25, chunks)
 
-    def search_many(self, queries: List[str],
-                    k: int) -> List[List[MinimalSource]]:
-        """Return the top-k sources for each query.
-
-        All queries are scored in one batch. Chunks with a score of zero
-        share no token with the query and are left out, so a query made
-        only of stopwords or unknown words returns no sources.
+    def search_many(self, queries: list[str],
+                    k: int) -> list[list[MinimalSource]]:
+        """Return the top k sources for each query.
 
         Args:
             queries: The questions.
-            k: The maximum number of sources per question.
+            k: Max number of sources per question.
 
         Returns:
-            One ranked list of sources per query, best first.
+            One list of sources per query, best first.
         """
-        results: List[List[MinimalSource]] = [[] for _ in queries]
+        results: list[list[MinimalSource]] = [[] for _ in queries]
         k = min(k, len(self.chunks))
         if not queries or k <= 0:
             return results
         tokens = tokenize(queries)
         docs, scores = self.bm25.retrieve(tokens, k=k, show_progress=False)
         for row, (doc_ids, doc_scores) in enumerate(zip(docs, scores)):
+            # score 0 means no common token with the query
             results[row] = [
                 self.chunks[int(doc_id)].to_source()
                 for doc_id, score in zip(doc_ids, doc_scores)
@@ -103,14 +93,14 @@ class Retriever:
             ]
         return results
 
-    def search(self, query: str, k: int) -> List[MinimalSource]:
-        """Return the top-k sources for one query.
+    def search(self, query: str, k: int) -> list[MinimalSource]:
+        """Return the top k sources for one query.
 
         Args:
             query: The question.
-            k: The maximum number of sources.
+            k: Max number of sources.
 
         Returns:
-            The ranked sources, best first.
+            The sources, best first.
         """
         return self.search_many([query], k)[0]
