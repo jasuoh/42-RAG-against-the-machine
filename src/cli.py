@@ -2,18 +2,23 @@
 
 import functools
 import sys
+from pathlib import Path
 from typing import Any, Callable, TypeVar, cast
 
+from tqdm import tqdm
+
+from src.config import (DEFAULT_INDEX_DIR, DEFAULT_K, DEFAULT_MAX_CHUNK_SIZE,
+                        DEFAULT_RAW_DIR, MAX_CHUNK_SIZE_LIMIT)
+from src.generation.generator import DEFAULT_MODEL, Generator
 from src.indexer import build_index
-from src.io_utils import RagError
+from src.io_utils import RagError, load_model, save_model
+from src.models import (MinimalAnswer, MinimalSearchResults, RagDataset,
+                        StudentSearchResults, StudentSearchResultsAndAnswer)
+from src.retrieval.retriever import Retriever
 
 FuncT = TypeVar("FuncT", bound=Callable[..., Any])
 
-DEFAULT_RAW_DIR = "data/raw"
-DEFAULT_INDEX_DIR = "data/processed"
-DEFAULT_MAX_CHUNK_SIZE = 2000
-MAX_CHUNK_SIZE_LIMIT = 2000
-DEFAULT_K = 10
+SEARCH_BATCH_SIZE = 50
 
 
 def _report_errors(func: FuncT) -> FuncT:
@@ -70,6 +75,24 @@ def _check_query(query: Any) -> str:
     return text
 
 
+def _check_path(value: Any, option: str) -> str:
+    """Validate a path option.
+
+    Args:
+        value: The raw value received from the command line.
+        option: The option name, for the error message.
+
+    Returns:
+        The path as a string.
+
+    Raises:
+        RagError: If the value is empty or not a string.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise RagError(f"--{option} must be a path, got {value!r}")
+    return value
+
+
 class RagCLI:
     """Retrieval-augmented question answering over the vLLM codebase."""
 
@@ -85,6 +108,8 @@ class RagCLI:
                 "--max_chunk_size must be an integer between 1 and "
                 f"{MAX_CHUNK_SIZE_LIMIT}, got {max_chunk_size!r}"
             )
+        raw_dir = _check_path(raw_dir, "raw_dir")
+        index_dir = _check_path(index_dir, "index_dir")
         meta = build_index(raw_dir, index_dir, max_chunk_size)
         print(f"Indexed {meta.num_chunks} chunks from {meta.num_files} "
               "files.")
@@ -96,32 +121,98 @@ class RagCLI:
     def search(self, query: str, k: int = DEFAULT_K,
                index_dir: str = DEFAULT_INDEX_DIR) -> None:
         """Print the top-k sources for a single query."""
-        _check_query(query)
-        _check_k(k)
-        raise RagError("search is not implemented yet")
+        question = _check_query(query)
+        k = _check_k(k)
+        retriever = Retriever.load(_check_path(index_dir, "index_dir"))
+        result = MinimalSearchResults(
+            question_id="query",
+            question=question,
+            retrieved_sources=retriever.search(question, k),
+        )
+        if not result.retrieved_sources:
+            print("No relevant source found.", file=sys.stderr)
+        print(result.model_dump_json(indent=4))
 
     @_report_errors
     def search_dataset(self, dataset_path: str, save_directory: str,
                        k: int = DEFAULT_K,
                        index_dir: str = DEFAULT_INDEX_DIR) -> None:
         """Search every question of a dataset and save the results."""
-        _check_k(k)
-        raise RagError("search_dataset is not implemented yet")
+        dataset_path = _check_path(dataset_path, "dataset_path")
+        save_directory = _check_path(save_directory, "save_directory")
+        k = _check_k(k)
+        dataset = load_model(dataset_path, RagDataset)
+        questions = dataset.rag_questions
+        print(f"Loaded {len(questions)} questions from {dataset_path}")
+        retriever = Retriever.load(_check_path(index_dir, "index_dir"))
+
+        results: list[MinimalSearchResults] = []
+        with tqdm(total=len(questions), desc="Searching",
+                  unit="question") as progress:
+            for start in range(0, len(questions), SEARCH_BATCH_SIZE):
+                batch = questions[start:start + SEARCH_BATCH_SIZE]
+                sources = retriever.search_many(
+                    [q.question for q in batch], k)
+                results.extend(
+                    MinimalSearchResults(
+                        question_id=q.question_id,
+                        question=q.question,
+                        retrieved_sources=found,
+                    )
+                    for q, found in zip(batch, sources)
+                )
+                progress.update(len(batch))
+
+        output = StudentSearchResults(search_results=results, k=k)
+        path = save_model(output, save_directory, Path(dataset_path).name)
+        print(f"Saved student_search_results to {path}")
 
     @_report_errors
     def answer(self, query: str, k: int = DEFAULT_K,
-               index_dir: str = DEFAULT_INDEX_DIR) -> None:
+               index_dir: str = DEFAULT_INDEX_DIR,
+               model_name: str = DEFAULT_MODEL) -> None:
         """Answer a single query from the retrieved context."""
-        _check_query(query)
-        _check_k(k)
-        raise RagError("answer is not implemented yet")
+        question = _check_query(query)
+        k = _check_k(k)
+        retriever = Retriever.load(_check_path(index_dir, "index_dir"))
+        sources = retriever.search(question, k)
+        generator = Generator(_check_path(model_name, "model_name"))
+        result = MinimalAnswer(
+            question_id="query",
+            question=question,
+            retrieved_sources=sources,
+            answer=generator.answer(question, sources),
+        )
+        print(result.model_dump_json(indent=4))
 
     @_report_errors
     def answer_dataset(self, student_search_results_path: str,
                        save_directory: str,
-                       index_dir: str = DEFAULT_INDEX_DIR) -> None:
+                       model_name: str = DEFAULT_MODEL) -> None:
         """Generate answers for saved search results."""
-        raise RagError("answer_dataset is not implemented yet")
+        results_path = _check_path(student_search_results_path,
+                                   "student_search_results_path")
+        save_directory = _check_path(save_directory, "save_directory")
+        search = load_model(results_path, StudentSearchResults)
+        print(f"Loaded {len(search.search_results)} questions from "
+              f"{results_path}")
+        generator = Generator(_check_path(model_name, "model_name"))
+
+        answers: list[MinimalAnswer] = []
+        for result in tqdm(search.search_results, desc="Answering",
+                           unit="question"):
+            answers.append(MinimalAnswer(
+                **result.model_dump(),
+                answer=generator.answer(result.question,
+                                        result.retrieved_sources),
+            ))
+        print(f"Processed {len(answers)} of {len(search.search_results)} "
+              "questions")
+
+        output = StudentSearchResultsAndAnswer(search_results=answers,
+                                               k=search.k)
+        path = save_model(output, save_directory, Path(results_path).name)
+        print(f"Saved student_search_results_and_answer to {path}")
 
     @_report_errors
     def evaluate(self, student_search_results_path: str,

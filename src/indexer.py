@@ -6,6 +6,7 @@ from typing import Callable, Dict
 import bm25s
 from tqdm import tqdm
 
+from src.config import BM25_DIR, CHUNKS_FILE, META_FILE
 from src.ingest.loader import FileKind, find_files, read_files
 from src.ingest.markdown_chunker import chunk_markdown
 from src.ingest.python_chunker import chunk_python
@@ -13,17 +14,13 @@ from src.io_utils import RagError, save_model
 from src.models import Chunk, IndexMeta
 from src.retrieval.tokenizer import tokenize
 
-CHUNKS_FILE = "chunks.jsonl"
-META_FILE = "meta.json"
-BM25_DIR = "bm25"
-
 CHUNKERS: Dict[FileKind, Callable[[str, str, int], list[Chunk]]] = {
     "code": chunk_python,
     "doc": chunk_markdown,
 }
 
 
-def chunk_corpus(raw_dir: str | Path,
+def chunk_corpus(   raw_dir: str | Path,
                  max_chunk_size: int) -> tuple[list[Chunk], IndexMeta]:
     """Chunk every supported file of the corpus.
 
