@@ -1,29 +1,23 @@
-"""Reading and writing the JSON files used by the CLI."""
+"""JSON helpers for the CLI."""
 
 from pathlib import Path
-from typing import Type, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
-ModelT = TypeVar("ModelT", bound=BaseModel)
-
 
 class RagError(Exception):
-    """An expected error that the CLI reports without a traceback."""
+    """Error shown to the user without a traceback."""
 
 
-def load_model(path: str | Path, model: Type[ModelT]) -> ModelT:
-    """Load and validate a JSON file.
+def load_model[M: BaseModel](path: str | Path, model: type[M]) -> M:
+    """Load a JSON file and validate it.
 
     Args:
-        path: The JSON file to read.
-        model: The pydantic model the file must conform to.
+        path: JSON file to read.
+        model: Pydantic model of the file.
 
     Returns:
-        The validated model instance.
-
-    Raises:
-        RagError: If the file is missing, unreadable or invalid.
+        The parsed model.
     """
     file = Path(path)
     if not file.is_file():
@@ -44,18 +38,15 @@ def load_model(path: str | Path, model: Type[ModelT]) -> ModelT:
 
 def save_model(instance: BaseModel, directory: str | Path,
                filename: str) -> Path:
-    """Write a model as indented JSON into a directory.
+    """Save a model as JSON.
 
     Args:
-        instance: The model to serialize.
-        directory: The target directory, created if needed.
-        filename: The name of the file inside the directory.
+        instance: Model to save.
+        directory: Output directory, created if missing.
+        filename: Name of the file.
 
     Returns:
-        The path of the written file.
-
-    Raises:
-        RagError: If the file cannot be written.
+        Path of the written file.
     """
     target = Path(directory) / filename
     try:

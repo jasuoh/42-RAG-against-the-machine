@@ -1,9 +1,9 @@
-"""Command-line interface, exposed through Python Fire."""
+"""CLI of the project, built with Fire."""
 
 import functools
 import sys
 from pathlib import Path
-from typing import Any, Callable, TypeVar, cast
+from typing import Any, Callable
 
 from tqdm import tqdm
 
@@ -16,13 +16,11 @@ from src.models import (MinimalAnswer, MinimalSearchResults, RagDataset,
                         StudentSearchResults, StudentSearchResultsAndAnswer)
 from src.retrieval.retriever import Retriever
 
-FuncT = TypeVar("FuncT", bound=Callable[..., Any])
-
 SEARCH_BATCH_SIZE = 50
 
 
-def _report_errors(func: FuncT) -> FuncT:
-    """Turn every exception of a command into a short message and exit 1."""
+def _report_errors(func: Callable[..., Any]) -> Callable[..., Any]:
+    """Print errors of a command as a short message and exit with 1."""
 
     @functools.wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -37,38 +35,18 @@ def _report_errors(func: FuncT) -> FuncT:
                   file=sys.stderr)
         sys.exit(1)
 
-    return cast(FuncT, wrapper)
+    return wrapper
 
 
 def _check_k(k: Any) -> int:
-    """Validate the number of results requested.
-
-    Args:
-        k: The raw value received from the command line.
-
-    Returns:
-        k as a positive integer.
-
-    Raises:
-        RagError: If k is not a positive integer.
-    """
+    """Check that k is a positive integer and return it."""
     if isinstance(k, bool) or not isinstance(k, int) or k <= 0:
         raise RagError(f"--k must be a positive integer, got {k!r}")
     return k
 
 
 def _check_query(query: Any) -> str:
-    """Validate a single query.
-
-    Args:
-        query: The raw value received from the command line.
-
-    Returns:
-        The stripped query.
-
-    Raises:
-        RagError: If the query is empty.
-    """
+    """Check that the query is not empty and return it stripped."""
     text = str(query).strip()
     if not text:
         raise RagError("The query must not be empty")
@@ -76,17 +54,14 @@ def _check_query(query: Any) -> str:
 
 
 def _check_path(value: Any, option: str) -> str:
-    """Validate a path option.
+    """Check that a path option is a non empty string.
 
     Args:
-        value: The raw value received from the command line.
-        option: The option name, for the error message.
+        value: Value from the command line.
+        option: Name of the option, for the error message.
 
     Returns:
-        The path as a string.
-
-    Raises:
-        RagError: If the value is empty or not a string.
+        The path.
     """
     if not isinstance(value, str) or not value.strip():
         raise RagError(f"--{option} must be a path, got {value!r}")
@@ -94,7 +69,7 @@ def _check_path(value: Any, option: str) -> str:
 
 
 class RagCLI:
-    """Retrieval-augmented question answering over the vLLM codebase."""
+    """RAG over the vLLM codebase."""
 
     @_report_errors
     def index(self, max_chunk_size: int = DEFAULT_MAX_CHUNK_SIZE,
@@ -198,7 +173,7 @@ class RagCLI:
               f"{results_path}")
         generator = Generator(_check_path(model_name, "model_name"))
 
-        answers: list[MinimalAnswer] = []
+        answers = []
         for result in tqdm(search.search_results, desc="Answering",
                            unit="question"):
             answers.append(MinimalAnswer(
