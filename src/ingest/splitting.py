@@ -1,4 +1,4 @@
-"""Turning the output of a LangChain text splitter into Chunk objects."""
+"""Turning LangChain splits into Chunk objects."""
 
 from langchain_text_splitters import Language, RecursiveCharacterTextSplitter
 
@@ -13,11 +13,11 @@ def make_splitter(language: Language,
     """Create a recursive splitter for a language.
 
     Args:
-        language: Selects the separators, from coarse to fine.
-        max_size: The maximum chunk length in characters.
+        language: Language whose separators are used.
+        max_size: Max chunk length in characters.
 
     Returns:
-        A splitter that records the start index of every chunk.
+        The splitter.
     """
     return RecursiveCharacterTextSplitter.from_language(
         language,
@@ -32,19 +32,14 @@ def make_splitter(language: Language,
 def split_to_chunks(splitter: RecursiveCharacterTextSplitter, path: str,
                     content: str, kind: FileKind,
                     max_size: int) -> list[Chunk]:
-    """Split a file and keep only chunks whose span is verified.
-
-    The splitter returns strings plus a start index it found with
-    ``str.find``. A chunk is kept only if ``content[start:end]`` is
-    exactly its text and it is not longer than max_size, so a wrong span
-    can never reach the grader.
+    """Split a file into chunks with correct character spans.
 
     Args:
-        splitter: The splitter created by make_splitter.
-        path: The display path of the file.
-        content: The whole file content.
-        kind: Whether the file is code or documentation.
-        max_size: The maximum chunk length in characters.
+        splitter: Splitter from make_splitter.
+        path: Path of the file.
+        content: Content of the file.
+        kind: "code" or "doc".
+        max_size: Max chunk length in characters.
 
     Returns:
         The chunks in file order.
@@ -56,6 +51,7 @@ def split_to_chunks(splitter: RecursiveCharacterTextSplitter, path: str,
         end = start + len(text)
         if start < 0 or end - start > max_size:
             continue
+        # start_index comes from str.find, so check it really matches
         if content[start:end] != text:
             continue
         chunks.append(Chunk(

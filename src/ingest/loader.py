@@ -1,30 +1,20 @@
 """Finding and reading the corpus files."""
 
 from pathlib import Path
-from typing import Dict, Iterator, Literal, Tuple
+from typing import Iterator, Literal
 
 from src.io_utils import RagError
 
 FileKind = Literal["code", "doc"]
 
-EXTENSION_KINDS: Dict[str, FileKind] = {
+EXTENSION_KINDS: dict[str, FileKind] = {
     ".py": "code",
     ".md": "doc",
 }
 
 
 def _display_path(path: Path) -> str:
-    """Return the path as the grader expects it.
-
-    Paths are relative to the working directory (the project root) and
-    use forward slashes, e.g. ``data/raw/vllm-0.10.1/docs/index.md``.
-
-    Args:
-        path: The file path found on disk.
-
-    Returns:
-        The path as a POSIX string, relative when possible.
-    """
+    """Return the path relative to the cwd, with forward slashes."""
     try:
         path = path.resolve().relative_to(Path.cwd().resolve())
     except ValueError:
@@ -32,17 +22,14 @@ def _display_path(path: Path) -> str:
     return path.as_posix()
 
 
-def find_files(raw_dir: str | Path) -> list[Tuple[Path, FileKind]]:
-    """List every file of the corpus that has a known extension.
+def find_files(raw_dir: str | Path) -> list[tuple[Path, FileKind]]:
+    """List all .py and .md files of the corpus.
 
     Args:
-        raw_dir: The root directory of the corpus.
+        raw_dir: Root directory of the corpus.
 
     Returns:
-        The files and their kind, sorted by path for reproducible indexes.
-
-    Raises:
-        RagError: If raw_dir is not a directory.
+        The files with their kind, sorted by path.
     """
     root = Path(raw_dir)
     if not root.is_dir():
@@ -55,24 +42,22 @@ def find_files(raw_dir: str | Path) -> list[Tuple[Path, FileKind]]:
     return files
 
 
-def read_files(files: list[Tuple[Path, FileKind]]
-               ) -> Iterator[Tuple[str, FileKind, str | None]]:
-    """Read the corpus files one by one.
-
-    Files are read with ``newline=""`` so that character offsets match
-    the bytes on disk, even for files with Windows line endings.
+def read_files(files: list[tuple[Path, FileKind]]
+               ) -> Iterator[tuple[str, FileKind, str | None]]:
+    """Read the files one by one.
 
     Args:
-        files: The files returned by find_files.
+        files: Files from find_files.
 
     Yields:
-        The display path, the kind and the content, or None if the file
-        could not be read.
+        Path, kind and content (None if unreadable).
     """
     for path, kind in files:
+        # newline="" keeps \r\n, so offsets match the file on disk
+        content = None
         try:
             with path.open(encoding="utf-8", newline="") as handle:
-                content: str | None = handle.read()
+                content = handle.read()
         except (OSError, UnicodeDecodeError):
-            content = None
+            pass
         yield _display_path(path), kind, content

@@ -1,8 +1,6 @@
-"""Chunking of Python source code.
+"""Chunking of Python files."""
 
-Provisional: uses LangChain's Python separators. To be replaced by an
-ast-based chunker so that code and docs use distinct strategies.
-"""
+# TODO: replace with an ast based chunker
 
 from langchain_text_splitters import Language
 
@@ -11,12 +9,12 @@ from src.models import Chunk
 
 
 def chunk_python(path: str, content: str, max_size: int) -> list[Chunk]:
-    """Split a Python file on classes, functions, blank lines and lines.
+    """Split a Python file on classes, functions and lines.
 
     Args:
-        path: The display path of the file.
-        content: The whole file content.
-        max_size: The maximum chunk length in characters.
+        path: Path of the file.
+        content: Content of the file.
+        max_size: Max chunk length in characters.
 
     Returns:
         The chunks in file order.
