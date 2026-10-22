@@ -1,13 +1,9 @@
-"""Answer generation with a local Hugging Face model.
-
-torch and transformers take seconds to import, so they are imported
-inside Generator only: search commands never pay that cost.
-"""
+"""Generating answers with a local Hugging Face model."""
 
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from src.generation.context import select_context
 from src.generation.prompt import NO_SOURCE_ANSWER, build_messages
@@ -24,20 +20,17 @@ THINK_BLOCK = re.compile(r"<think>.*?(</think>|$)", re.DOTALL)
 
 
 class Generator:
-    """Answers questions from retrieved sources with a causal LM."""
+    """Answers questions from retrieved sources."""
 
     def __init__(self, model_name: str = DEFAULT_MODEL) -> None:
-        """Download (first run only) and load the model and tokenizer.
+        """Load the model and tokenizer.
 
         Args:
-            model_name: A Hugging Face model id.
-
-        Raises:
-            RagError: If the model cannot be downloaded or loaded.
+            model_name: Hugging Face model id.
         """
-        # Keep the model inside the repo unless the user chose a location.
         os.environ.setdefault("HF_HOME",
                               str(Path.cwd() / ".cache" / "huggingface"))
+        # imported here because they are slow, search doesn't need them
         try:
             import torch
             from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -52,28 +45,21 @@ class Generator:
         except (OSError, ValueError) as exc:
             raise RagError(f"Cannot load model {model_name}: {exc}") from exc
         self.model.eval()
-        self.torch: Any = torch
-        self.file_cache: Dict[str, Optional[str]] = {}
+        self.torch = torch
+        self.file_cache: dict[str, str | None] = {}
 
     def count_tokens(self, text: str) -> int:
-        """Return the number of model tokens of a text.
-
-        Args:
-            text: Any text.
-
-        Returns:
-            Its length in tokens.
-        """
+        """Return the number of tokens of a text."""
         return len(self.tokenizer.encode(text, add_special_tokens=False))
 
-    def _generate(self, messages: List[Dict[str, str]]) -> str:
-        """Run the model on chat messages.
+    def _generate(self, messages: list[dict[str, str]]) -> str:
+        """Run the model on the messages.
 
         Args:
-            messages: The system and user messages.
+            messages: System and user message.
 
         Returns:
-            The generated text, without the prompt.
+            The generated text.
         """
         prompt = self.tokenizer.apply_chat_template(
             messages, tokenize=False, add_generation_prompt=True,
@@ -88,19 +74,18 @@ class Generator:
                 pad_token_id=self.tokenizer.eos_token_id,
             )
         new_tokens = output[0][inputs["input_ids"].shape[1]:]
-        text = self.tokenizer.decode(new_tokens, skip_special_tokens=True)
-        return str(text)
+        return str(self.tokenizer.decode(new_tokens,
+                                         skip_special_tokens=True))
 
-    def answer(self, question: str, sources: List[MinimalSource]) -> str:
-        """Answer a question grounded in the given sources.
+    def answer(self, question: str, sources: list[MinimalSource]) -> str:
+        """Answer a question using the sources.
 
         Args:
-            question: The user's question.
-            sources: The retrieved sources, best first.
+            question: The question.
+            sources: Retrieved sources, best first.
 
         Returns:
-            The answer. Without usable sources the model is not called
-            and a fixed message is returned.
+            The answer.
         """
         context = select_context(sources, self.count_tokens,
                                  CONTEXT_TOKEN_BUDGET, MAX_CONTEXT_SOURCES,

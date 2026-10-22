@@ -1,6 +1,4 @@
-"""The prompt given to the language model."""
-
-from typing import Dict, List
+"""Prompt for the language model."""
 
 from src.generation.context import SourceText
 
@@ -22,14 +20,14 @@ NO_SOURCE_ANSWER = (
 )
 
 
-def format_context(context: List[SourceText]) -> str:
-    """Number the snippets and label each with its file.
+def format_context(context: list[SourceText]) -> str:
+    """Number the snippets and add their file path.
 
     Args:
-        context: The selected sources and their text.
+        context: Sources and their text.
 
     Returns:
-        The snippets as one block of text.
+        The snippets as one string.
     """
     blocks = []
     for number, (source, text) in enumerate(context, start=1):
@@ -38,15 +36,15 @@ def format_context(context: List[SourceText]) -> str:
 
 
 def build_messages(question: str,
-                   context: List[SourceText]) -> List[Dict[str, str]]:
-    """Build the chat messages for one question.
+                   context: list[SourceText]) -> list[dict[str, str]]:
+    """Build the chat messages for a question.
 
     Args:
-        question: The user's question.
-        context: The selected sources and their text.
+        question: The question.
+        context: Sources and their text.
 
     Returns:
-        The system and user messages for the chat template.
+        System and user message.
     """
     user = (
         f"Context:\n{format_context(context)}\n\n"
