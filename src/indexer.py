@@ -83,7 +83,9 @@ def build_index(raw_dir: str | Path, index_dir: str | Path,
     """
     chunks, meta = chunk_corpus(raw_dir, max_chunk_size)
     print(f"Tokenizing {len(chunks)} chunks...")
-    corpus_tokens = tokenize([chunk.text for chunk in chunks])
+    # the path is indexed too, it often names the topic (docs/features/lora.md)
+    corpus_tokens = tokenize([f"{chunk.file_path}\n{chunk.text}"
+                              for chunk in chunks])
     retriever = bm25s.BM25()
     retriever.index(corpus_tokens, show_progress=True)
 

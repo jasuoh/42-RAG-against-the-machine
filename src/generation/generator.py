@@ -44,7 +44,7 @@ class Generator:
                 model_name, dtype=torch.float32)
         except (OSError, ValueError) as exc:
             raise RagError(f"Cannot load model {model_name}: {exc}") from exc
-        self.model.eval()
+        # from_pretrained already puts the model in eval mode (no dropout)
         self.torch = torch
         self.file_cache: dict[str, str | None] = {}
 
