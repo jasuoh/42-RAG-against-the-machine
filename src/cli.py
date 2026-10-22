@@ -9,6 +9,7 @@ from tqdm import tqdm
 
 from src.config import (DEFAULT_INDEX_DIR, DEFAULT_K, DEFAULT_MAX_CHUNK_SIZE,
                         DEFAULT_RAW_DIR, MAX_CHUNK_SIZE_LIMIT)
+from src.evaluation import RECALL_KS, recall_at_k
 from src.generation.generator import DEFAULT_MODEL, Generator
 from src.indexer import build_index
 from src.io_utils import RagError, load_model, save_model
@@ -193,4 +194,18 @@ class RagCLI:
     def evaluate(self, student_search_results_path: str,
                  dataset_path: str) -> None:
         """Print recall@k of saved search results against ground truth."""
-        raise RagError("evaluate is not implemented yet")
+        results_path = _check_path(student_search_results_path,
+                                   "student_search_results_path")
+        dataset_path = _check_path(dataset_path, "dataset_path")
+        search = load_model(results_path, StudentSearchResults)
+        dataset = load_model(dataset_path, RagDataset)
+        ks = [k for k in RECALL_KS if k <= search.k] or [search.k]
+        recalls, count, missing = recall_at_k(search.search_results,
+                                              dataset, ks)
+        if count == 0:
+            raise RagError(f"{dataset_path} has no question with sources")
+        print(f"Evaluated {count} questions (k={search.k})")
+        if missing:
+            print(f"Warning: {missing} question(s) have no search result "
+                  "and count as 0", file=sys.stderr)
+        print(" ".join(f"Recall@{k}: {recalls[k]:.3f}" for k in ks))
