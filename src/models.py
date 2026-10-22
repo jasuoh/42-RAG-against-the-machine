@@ -1,13 +1,13 @@
-"""Pydantic models exchanged between the stages of the RAG pipeline."""
+"""Pydantic models used by the pipeline."""
 
 import uuid
-from typing import List, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
 
 class MinimalSource(BaseModel):
-    """A character span inside one file of the corpus."""
+    """Character span inside a corpus file."""
 
     file_path: str
     first_character_index: int
@@ -15,68 +15,64 @@ class MinimalSource(BaseModel):
 
 
 class UnansweredQuestion(BaseModel):
-    """A question without ground truth."""
+    """Question without ground truth."""
 
     question_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     question: str
 
 
 class AnsweredQuestion(UnansweredQuestion):
-    """A question with its reference sources and answer."""
+    """Question with its sources and answer."""
 
-    sources: List[MinimalSource]
+    sources: list[MinimalSource]
     answer: str
 
 
 class RagDataset(BaseModel):
-    """A dataset of questions, answered or not."""
+    """Dataset of questions."""
 
-    rag_questions: List[AnsweredQuestion | UnansweredQuestion]
+    rag_questions: list[AnsweredQuestion | UnansweredQuestion]
 
 
 class MinimalSearchResults(BaseModel):
-    """The sources retrieved for one question."""
+    """Retrieved sources for one question."""
 
     question_id: str
     question: str
-    retrieved_sources: List[MinimalSource]
+    retrieved_sources: list[MinimalSource]
 
 
 class MinimalAnswer(MinimalSearchResults):
-    """The sources retrieved for one question and the generated answer."""
+    """Retrieved sources and generated answer for one question."""
 
     answer: str
 
 
 class StudentSearchResults(BaseModel):
-    """Output of the search_dataset command."""
+    """Output of search_dataset."""
 
-    search_results: List[MinimalSearchResults]
+    search_results: list[MinimalSearchResults]
     k: int
 
 
 class StudentSearchResultsAndAnswer(BaseModel):
-    """Output of the answer_dataset command."""
+    """Output of answer_dataset."""
 
-    search_results: List[MinimalAnswer]
+    search_results: list[MinimalAnswer]
     k: int
 
 
 class IndexMeta(BaseModel):
-    """Summary of an index, saved next to it."""
+    """Info about an index, saved next to it."""
 
     max_chunk_size: int
     num_files: int
     num_chunks: int
-    skipped_files: List[str]
+    skipped_files: list[str]
 
 
 class Chunk(BaseModel):
-    """A piece of a corpus file, stored in the index.
-
-    ``text`` is always ``file_content[start:end]``, so the span can be
-    returned to the grader unchanged.
-    """
+    """Piece of a corpus file. text is always content[start:end]."""
 
     chunk_id: str
     file_path: str
@@ -86,11 +82,7 @@ class Chunk(BaseModel):
     text: str
 
     def to_source(self) -> MinimalSource:
-        """Convert the chunk to the source format expected by the grader.
-
-        Returns:
-            The chunk's file path and character span.
-        """
+        """Return the chunk as a MinimalSource."""
         return MinimalSource(
             file_path=self.file_path,
             first_character_index=self.start,

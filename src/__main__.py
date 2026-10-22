@@ -1,4 +1,4 @@
-"""Entry point: ``uv run python -m src <command> [options]``."""
+"""Entry point: uv run python -m src <command>."""
 
 import fire
 
@@ -6,7 +6,7 @@ from src.cli import RagCLI
 
 
 def main() -> None:
-    """Run the Fire CLI."""
+    """Start the CLI."""
     fire.Fire(RagCLI)
 
 

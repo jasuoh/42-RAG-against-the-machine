@@ -1,4 +1,4 @@
-"""Default paths and names shared by the pipeline stages."""
+"""Default values and file names."""
 
 DEFAULT_RAW_DIR = "data/raw"
 DEFAULT_INDEX_DIR = "data/processed"
