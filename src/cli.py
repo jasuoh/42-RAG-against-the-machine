@@ -8,7 +8,7 @@ from typing import Any, Callable
 from tqdm import tqdm
 
 from src.config import (DEFAULT_INDEX_DIR, DEFAULT_K, DEFAULT_MAX_CHUNK_SIZE,
-                        DEFAULT_RAW_DIR, MAX_CHUNK_SIZE_LIMIT)
+                        DEFAULT_PORT, DEFAULT_RAW_DIR, MAX_CHUNK_SIZE_LIMIT)
 from src.evaluation import RECALL_KS, recall_at_k
 from src.generation.generator import DEFAULT_MODEL, Generator
 from src.indexer import build_index
@@ -209,3 +209,23 @@ class RagCLI:
             print(f"Warning: {missing} question(s) have no search result "
                   "and count as 0", file=sys.stderr)
         print(" ".join(f"Recall@{k}: {recalls[k]:.3f}" for k in ks))
+
+    @_report_errors
+    def serve(self, port: int = DEFAULT_PORT,
+              index_dir: str = DEFAULT_INDEX_DIR,
+              model_name: str = DEFAULT_MODEL) -> None:
+        """Start the local HTTP API on 127.0.0.1."""
+        if (isinstance(port, bool) or not isinstance(port, int)
+                or not 0 < port < 65536):
+            raise RagError("--port must be an integer between 1 and 65535, "
+                           f"got {port!r}")
+        # imported here, only this command needs them
+        import uvicorn
+
+        from src.api import create_app
+
+        # loaded before the server starts, so a missing index fails here
+        retriever = Retriever.load(_check_path(index_dir, "index_dir"))
+        app = create_app(retriever, _check_path(model_name, "model_name"))
+        print(f"API on http://127.0.0.1:{port} (docs: /docs)")
+        uvicorn.run(app, host="127.0.0.1", port=port)

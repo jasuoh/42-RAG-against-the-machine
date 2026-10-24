@@ -45,9 +45,11 @@ the Makefile with `make run ARGS="<command> [options]"`.
 | `answer <query> [--k 10]` | Retrieve sources and generate an answer for one question |
 | `answer_dataset --student_search_results_path <file> --save_directory <dir>` | Generate answers for saved search results, write `StudentSearchResultsAndAnswer` |
 | `evaluate --student_search_results_path <file> --dataset_path <file>` | Print recall@1/3/5/10 against a ground-truth dataset |
+| `serve [--port 8000]` | Start the local HTTP API (bonus), see [Local HTTP API](#local-http-api) |
 
 Optional options: `--index_dir` (all search and answer commands), `--raw_dir`
-(`index`), `--model_name` (answer commands, default `Qwen/Qwen3-0.6B`).
+(`index`), `--model_name` (answer commands and `serve`, default
+`Qwen/Qwen3-0.6B`).
 
 ### Makefile
 
@@ -110,6 +112,39 @@ LoRA adapter in vLLM?" --k 2`:
 }
 ```
 
+## Local HTTP API
+
+The `serve` command exposes search and answering over HTTP, so the system can
+be used by any program, not only through the CLI.
+
+```sh
+uv run python -m src serve --port 8000     # or: make run ARGS="serve"
+```
+
+The server only listens on `127.0.0.1`. The index is loaded once at startup
+(a missing index fails before the server starts), the model on the first
+`/answer` call, and both stay in memory for every following request.
+
+| Endpoint | Body | Response |
+|---|---|---|
+| `POST /search` | `{"query": str, "k": int = 10}` | `MinimalSearchResults` |
+| `POST /answer` | `{"query": str, "k": int = 10}` | `MinimalAnswer` |
+
+```sh
+curl -X POST localhost:8000/search -H "Content-Type: application/json" \
+     -d '{"query": "How do I load a LoRA adapter at runtime?", "k": 3}'
+```
+
+Interactive documentation, where every endpoint can be tried from the
+browser, is generated at `http://127.0.0.1:8000/docs`.
+
+- **Validation:** an empty query, a non-integer or non-positive `k`, or broken
+  JSON is rejected with `422`, before any search runs.
+- **Errors:** a model that cannot be loaded returns `503` with the error
+  message; `/search` keeps working.
+- **Concurrency:** answers are generated one at a time, since parallel
+  generation on a CPU is not faster.
+
 ## System architecture
 
 ```
@@ -140,6 +175,7 @@ sources ──▶ re-read spans ──▶ token budget ──▶ prompt ──�
 | `src/evaluation.py` | IoU matching and recall@k |
 | `src/models.py` | Pydantic models exchanged between the stages |
 | `src/cli.py` | Python Fire CLI, input validation and error handling |
+| `src/api.py` | Local HTTP API (FastAPI) over the retriever and the generator |
 
 The stages only exchange pydantic models and JSON files, so each one can be
 run, debugged and replaced on its own.
