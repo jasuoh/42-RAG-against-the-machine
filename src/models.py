@@ -69,6 +69,8 @@ class IndexMeta(BaseModel):
     num_files: int
     num_chunks: int
     skipped_files: list[str]
+    # None when the index has no embeddings
+    embed_model: str | None = None
 
 
 class Chunk(BaseModel):

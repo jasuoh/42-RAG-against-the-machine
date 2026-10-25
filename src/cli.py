@@ -15,7 +15,7 @@ from src.indexer import build_index
 from src.io_utils import RagError, load_model, save_model
 from src.models import (MinimalAnswer, MinimalSearchResults, RagDataset,
                         StudentSearchResults, StudentSearchResultsAndAnswer)
-from src.retrieval.retriever import Retriever
+from src.retrieval.retriever import METHODS, Method, Retriever
 
 SEARCH_BATCH_SIZE = 50
 
@@ -54,6 +54,15 @@ def _check_query(query: Any) -> str:
     return text
 
 
+def _check_method(method: Any) -> Method:
+    """Check that the search method is known and return it."""
+    if method not in METHODS:
+        raise RagError(f"--method must be one of {', '.join(METHODS)}, "
+                       f"got {method!r}")
+    result: Method = method
+    return result
+
+
 def _check_path(value: Any, option: str) -> str:
     """Check that a path option is a non empty string.
 
@@ -75,8 +84,12 @@ class RagCLI:
     @_report_errors
     def index(self, max_chunk_size: int = DEFAULT_MAX_CHUNK_SIZE,
               raw_dir: str = DEFAULT_RAW_DIR,
-              index_dir: str = DEFAULT_INDEX_DIR) -> None:
-        """Chunk every file of raw_dir and save the index to index_dir."""
+              index_dir: str = DEFAULT_INDEX_DIR,
+              embed: bool = True) -> None:
+        """Chunk every file of raw_dir and save the index to index_dir.
+
+        Use --noembed to skip the semantic index (faster).
+        """
         if (isinstance(max_chunk_size, bool)
                 or not isinstance(max_chunk_size, int)
                 or not 0 < max_chunk_size <= MAX_CHUNK_SIZE_LIMIT):
@@ -86,24 +99,28 @@ class RagCLI:
             )
         raw_dir = _check_path(raw_dir, "raw_dir")
         index_dir = _check_path(index_dir, "index_dir")
-        meta = build_index(raw_dir, index_dir, max_chunk_size)
+        meta = build_index(raw_dir, index_dir, max_chunk_size, bool(embed))
         print(f"Indexed {meta.num_chunks} chunks from {meta.num_files} "
               "files.")
+        if meta.embed_model is None:
+            print("No semantic index (embeddings) was built.")
         if meta.skipped_files:
             print(f"Skipped {len(meta.skipped_files)} unreadable file(s).")
         print(f"Ingestion complete! Indices saved under {index_dir}/")
 
     @_report_errors
     def search(self, query: str, k: int = DEFAULT_K,
-               index_dir: str = DEFAULT_INDEX_DIR) -> None:
+               index_dir: str = DEFAULT_INDEX_DIR,
+               method: str = "bm25") -> None:
         """Print the top-k sources for a single query."""
         question = _check_query(query)
         k = _check_k(k)
+        search_method = _check_method(method)
         retriever = Retriever.load(_check_path(index_dir, "index_dir"))
         result = MinimalSearchResults(
             question_id="query",
             question=question,
-            retrieved_sources=retriever.search(question, k),
+            retrieved_sources=retriever.search(question, k, search_method),
         )
         if not result.retrieved_sources:
             print("No relevant source found.", file=sys.stderr)
@@ -112,11 +129,13 @@ class RagCLI:
     @_report_errors
     def search_dataset(self, dataset_path: str, save_directory: str,
                        k: int = DEFAULT_K,
-                       index_dir: str = DEFAULT_INDEX_DIR) -> None:
+                       index_dir: str = DEFAULT_INDEX_DIR,
+                       method: str = "bm25") -> None:
         """Search every question of a dataset and save the results."""
         dataset_path = _check_path(dataset_path, "dataset_path")
         save_directory = _check_path(save_directory, "save_directory")
         k = _check_k(k)
+        search_method = _check_method(method)
         dataset = load_model(dataset_path, RagDataset)
         questions = dataset.rag_questions
         print(f"Loaded {len(questions)} questions from {dataset_path}")
@@ -128,7 +147,7 @@ class RagCLI:
             for start in range(0, len(questions), SEARCH_BATCH_SIZE):
                 batch = questions[start:start + SEARCH_BATCH_SIZE]
                 sources = retriever.search_many(
-                    [q.question for q in batch], k)
+                    [q.question for q in batch], k, search_method)
                 results.extend(
                     MinimalSearchResults(
                         question_id=q.question_id,
@@ -146,12 +165,14 @@ class RagCLI:
     @_report_errors
     def answer(self, query: str, k: int = DEFAULT_K,
                index_dir: str = DEFAULT_INDEX_DIR,
-               model_name: str = DEFAULT_MODEL) -> None:
+               model_name: str = DEFAULT_MODEL,
+               method: str = "bm25") -> None:
         """Answer a single query from the retrieved context."""
         question = _check_query(query)
         k = _check_k(k)
+        search_method = _check_method(method)
         retriever = Retriever.load(_check_path(index_dir, "index_dir"))
-        sources = retriever.search(question, k)
+        sources = retriever.search(question, k, search_method)
         generator = Generator(_check_path(model_name, "model_name"))
         result = MinimalAnswer(
             question_id="query",

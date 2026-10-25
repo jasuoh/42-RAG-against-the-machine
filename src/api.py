@@ -11,7 +11,7 @@ from src.config import DEFAULT_K
 from src.generation.generator import Generator
 from src.io_utils import RagError
 from src.models import MinimalAnswer, MinimalSearchResults
-from src.retrieval.retriever import Retriever
+from src.retrieval.retriever import Method, Retriever
 
 
 class QueryRequest(BaseModel):
@@ -21,6 +21,7 @@ class QueryRequest(BaseModel):
 
     query: str = Field(min_length=1)
     k: int = Field(default=DEFAULT_K, gt=0, strict=True)
+    method: Method = "bm25"
 
 
 def create_app(retriever: Retriever, model_name: str) -> FastAPI:
@@ -50,13 +51,14 @@ def create_app(retriever: Retriever, model_name: str) -> FastAPI:
         return MinimalSearchResults(
             question_id="query",
             question=request.query,
-            retrieved_sources=retriever.search(request.query, request.k),
+            retrieved_sources=retriever.search(request.query, request.k,
+                                               request.method),
         )
 
     @app.post("/answer")
     def answer(request: QueryRequest) -> MinimalAnswer:
         """Retrieve the top k sources and answer the query from them."""
-        sources = retriever.search(request.query, request.k)
+        sources = retriever.search(request.query, request.k, request.method)
         with lock:
             text = get_generator().answer(request.query, sources)
         return MinimalAnswer(
