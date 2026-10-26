@@ -8,7 +8,7 @@ import numpy as np
 from tqdm import tqdm
 
 from src.config import (BM25_DIR, CHUNKS_FILE, EMBED_MODEL, EMBEDDINGS_FILE,
-                        META_FILE)
+                        META_FILE, QUERY_CACHE_FILE)
 from src.ingest.loader import FileKind, find_files, read_files
 from src.ingest.markdown_chunker import chunk_markdown
 from src.ingest.python_chunker import chunk_python
@@ -117,6 +117,8 @@ def build_index(raw_dir: str | Path, index_dir: str | Path,
         else:
             # an old file would not match the new chunks
             embeddings_path.unlink(missing_ok=True)
+        # cached results point to the old chunk ids
+        (out / QUERY_CACHE_FILE).unlink(missing_ok=True)
     except OSError as exc:
         raise RagError(f"Cannot write the index to {out}: {exc}") from exc
     save_chunks(chunks, out)

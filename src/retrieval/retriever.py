@@ -1,5 +1,6 @@
 """Searching the BM25 and embedding indexes."""
 
+import json
 from pathlib import Path
 from typing import Literal, get_args
 
@@ -7,13 +8,14 @@ import bm25s
 import numpy as np
 from sentence_transformers import SentenceTransformer
 
-from src.config import BM25_DIR, CHUNKS_FILE, EMBEDDINGS_FILE, META_FILE
+from src.config import (BM25_DIR, CHUNKS_FILE, EMBEDDINGS_FILE, META_FILE,
+                        QUERY_CACHE_FILE, RRF_C, RRF_POOL)
 from src.io_utils import RagError, load_model
 from src.models import Chunk, IndexMeta, MinimalSource
 from src.retrieval.embedder import embed, load_embedder
 from src.retrieval.tokenizer import tokenize
 
-Method = Literal["bm25", "semantic"]
+Method = Literal["bm25", "semantic", "hybrid"]
 METHODS: tuple[str, ...] = get_args(Method)
 
 
@@ -54,12 +56,56 @@ def load_embeddings(path: Path, num_chunks: int) -> np.ndarray:
     return np.asarray(vectors, dtype=np.float32)
 
 
+def load_query_cache(path: Path) -> dict[str, list[int]]:
+    """Load the saved query results, empty if missing or unreadable.
+
+    Args:
+        path: The query_cache.json file.
+
+    Returns:
+        Chunk ids best first, by cache key.
+    """
+    try:
+        with path.open(encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        # the cache only speeds things up, start empty
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {key: [int(i) for i in ids] for key, ids in data.items()
+            if isinstance(ids, list)}
+
+
+def rrf(rankings: list[list[int]], k: int, c: int = RRF_C) -> list[int]:
+    """Fuse ranked id lists with Reciprocal Rank Fusion.
+
+    Every list votes 1 / (c + rank) for each id it contains, rank
+    starting at 1. Only ranks count, so the scores of the lists don't
+    need to be comparable.
+
+    Args:
+        rankings: Id lists, each best first.
+        k: Max number of ids returned.
+        c: Damping constant, larger values flatten the top ranks.
+
+    Returns:
+        The k ids with the most votes, best first.
+    """
+    scores: dict[int, float] = {}
+    for ids in rankings:
+        for rank, chunk_id in enumerate(ids, start=1):
+            scores[chunk_id] = scores.get(chunk_id, 0.0) + 1 / (c + rank)
+    return sorted(scores, key=lambda i: scores[i], reverse=True)[:k]
+
+
 class Retriever:
-    """BM25 or semantic search over the indexed chunks."""
+    """BM25, semantic or hybrid search over the indexed chunks."""
 
     def __init__(self, bm25: bm25s.BM25, chunks: list[Chunk],
                  embeddings: np.ndarray | None = None,
-                 embed_model: str | None = None) -> None:
+                 embed_model: str | None = None,
+                 cache_path: Path | None = None) -> None:
         """Store the indexes and their chunks.
 
         Args:
@@ -67,6 +113,7 @@ class Retriever:
             chunks: The chunks.
             embeddings: Embedding matrix, row i is chunks[i], if built.
             embed_model: Model that built the embeddings.
+            cache_path: File to keep query results in, None for memory only.
         """
         self.bm25 = bm25
         self.chunks = chunks
@@ -74,6 +121,10 @@ class Retriever:
         self.embed_model = embed_model
         # loaded on the first semantic search only
         self._embedder: SentenceTransformer | None = None
+        self.cache_path = cache_path
+        # "method:k:query" -> chunk ids best first
+        self.query_cache: dict[str, list[int]] = (
+            load_query_cache(cache_path) if cache_path else {})
 
     @classmethod
     def load(cls, index_dir: str | Path) -> "Retriever":
@@ -102,11 +153,12 @@ class Retriever:
                            f"documents, {len(chunks)} chunks), rebuild it")
 
         meta = load_model(root / META_FILE, IndexMeta)
+        cache_path = root / QUERY_CACHE_FILE
         embeddings_path = root / EMBEDDINGS_FILE
         if meta.embed_model is None or not embeddings_path.is_file():
-            return cls(bm25, chunks)
+            return cls(bm25, chunks, cache_path=cache_path)
         embeddings = load_embeddings(embeddings_path, len(chunks))
-        return cls(bm25, chunks, embeddings, meta.embed_model)
+        return cls(bm25, chunks, embeddings, meta.embed_model, cache_path)
 
     def search_many(self, queries: list[str], k: int,
                     method: Method = "bm25") -> list[list[MinimalSource]]:
@@ -115,7 +167,8 @@ class Retriever:
         Args:
             queries: The questions.
             k: Max number of sources per question.
-            method: "bm25" (lexical) or "semantic" (embeddings).
+            method: "bm25" (lexical), "semantic" (embeddings) or
+                "hybrid" (both, fused with RRF).
 
         Returns:
             One list of sources per query, best first.
@@ -123,11 +176,23 @@ class Retriever:
         k = min(k, len(self.chunks))
         if not queries or k <= 0:
             return [[] for _ in queries]
-        if method == "semantic":
-            ranked = self._semantic_ids(queries, k)
-        else:
-            ranked = self._bm25_ids(queries, k)
-        return [[self.chunks[i].to_source() for i in ids] for ids in ranked]
+        keys = [f"{method}:{k}:{query}" for query in queries]
+        # dict keeps order and drops repeated questions
+        missing = list(dict.fromkeys(
+            query for query, key in zip(queries, keys)
+            if key not in self.query_cache))
+        if missing:
+            if method == "semantic":
+                ranked = self._semantic_ids(missing, k)
+            elif method == "hybrid":
+                ranked = self._hybrid_ids(missing, k)
+            else:
+                ranked = self._bm25_ids(missing, k)
+            for query, ids in zip(missing, ranked):
+                self.query_cache[f"{method}:{k}:{query}"] = ids
+            self._save_cache()
+        return [[self.chunks[i].to_source() for i in self.query_cache[key]]
+                for key in keys]
 
     def search(self, query: str, k: int,
                method: Method = "bm25") -> list[MinimalSource]:
@@ -136,12 +201,24 @@ class Retriever:
         Args:
             query: The question.
             k: Max number of sources.
-            method: "bm25" (lexical) or "semantic" (embeddings).
+            method: "bm25" (lexical), "semantic" (embeddings) or
+                "hybrid" (both, fused with RRF).
 
         Returns:
             The sources, best first.
         """
         return self.search_many([query], k, method)[0]
+
+    def _save_cache(self) -> None:
+        """Write the query cache to its file, if it has one."""
+        if self.cache_path is None:
+            return
+        try:
+            with self.cache_path.open("w", encoding="utf-8") as handle:
+                json.dump(self.query_cache, handle)
+        except OSError as exc:
+            # a read-only index still works, just without a saved cache
+            print(f"Warning: cannot save the query cache: {exc}")
 
     def _bm25_ids(self, queries: list[str], k: int) -> list[list[int]]:
         """Return the ids of the top k chunks by BM25, best first."""
@@ -171,3 +248,11 @@ class Retriever:
             best_first = ids[order]
             ranked.append([int(i) for i in best_first])
         return ranked
+
+    def _hybrid_ids(self, queries: list[str], k: int) -> list[list[int]]:
+        """Return the ids of the top k chunks by RRF of both, best first."""
+        # more candidates than k, so the two lists can overlap
+        pool = min(len(self.chunks), max(k * 3, RRF_POOL))
+        lexical = self._bm25_ids(queries, pool)
+        semantic = self._semantic_ids(queries, pool)
+        return [rrf([lex, sem], k) for lex, sem in zip(lexical, semantic)]

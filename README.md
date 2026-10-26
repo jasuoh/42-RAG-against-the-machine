@@ -1,4 +1,4 @@
-*This project has been created as part of the 42 curriculum by jasuoh.*
+*This project has been created as part of the 42 curriculum by jawosylu.*
 
 # RAG against the machine
 
@@ -49,7 +49,7 @@ the Makefile with `make run ARGS="<command> [options]"`.
 
 Optional options: `--index_dir` (all search and answer commands), `--raw_dir`
 (`index`), `--model_name` (answer commands and `serve`, default
-`Qwen/Qwen3-0.6B`).
+`Qwen/Qwen3-0.6B`, see [Other LLM models](#other-llm-models)).
 
 ### Makefile
 
@@ -244,6 +244,40 @@ Details:
   any `<think>` block is removed.
 - Without usable sources the model is not called and a fixed answer is
   returned, which prevents hallucinated answers.
+
+### Other LLM models
+
+Any Hugging Face chat model that `transformers` can load with
+`AutoModelForCausalLM` can replace Qwen, through `--model_name`:
+
+```sh
+uv run python -m src answer "How do I load a LoRA adapter at runtime?" \
+    --model_name LiquidAI/LFM2-1.2B
+
+uv run python -m src serve --model_name LiquidAI/LFM2-1.2B
+```
+
+| Model | Parameters | Notes |
+|---|---|---|
+| `Qwen/Qwen3-0.6B` | 0.6 B | Default, fastest |
+| `LiquidAI/LFM2-350M` | 0.35 B | Smallest, for slow machines |
+| `LiquidAI/LFM2-700M` | 0.7 B | |
+| `LiquidAI/LFM2-1.2B` | 1.2 B | Built for on-device use, good quality for its size |
+| `Qwen/Qwen3-1.7B` | 1.7 B | Same family as the default, better answers |
+| `HuggingFaceTB/SmolLM2-1.7B-Instruct` | 1.7 B | |
+
+- **Chat models only:** the prompt is built with the tokenizer's chat
+  template, so a base model without one fails. Use the instruct variant.
+- **Model-specific options:** `enable_thinking=False` is only read by Qwen3's
+  template and ignored by the others. The `<think>` cleanup does nothing for
+  models that do not produce it.
+- **Memory and speed:** weights are loaded in `float32`, about 4 bytes per
+  parameter: a 1.2 B model needs ~5 GB of RAM and is about twice as slow as
+  the default.
+- **Disk:** each model is downloaded once into `.cache/huggingface`, from
+  ~0.7 GB (LFM2-350M) to ~3.5 GB (1.7 B models).
+- **Gated models** (Llama, Gemma) also work, but need a Hugging Face account
+  and `huggingface-cli login` first.
 
 ## Performance analysis
 
