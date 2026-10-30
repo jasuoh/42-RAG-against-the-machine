@@ -39,10 +39,12 @@ def create_app(retriever: Retriever, model_name: str) -> FastAPI:
 
     @functools.cache
     def get_generator() -> Generator:
+        """Load the model on the first call, then reuse it."""
         return Generator(model_name)
 
     @app.exception_handler(RagError)
     async def rag_error(request: Request, exc: RagError) -> JSONResponse:
+        """Turn a RagError into a 503 with its message."""
         return JSONResponse(status_code=503, content={"detail": str(exc)})
 
     @app.post("/search")

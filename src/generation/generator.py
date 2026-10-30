@@ -1,13 +1,11 @@
 """Generating answers with a local Hugging Face model."""
 
-import os
 import re
-from pathlib import Path
 from typing import Any
 
 from src.generation.context import select_context
 from src.generation.prompt import NO_SOURCE_ANSWER, build_messages
-from src.io_utils import RagError
+from src.io_utils import RagError, use_local_hf_cache
 from src.models import MinimalSource
 
 DEFAULT_MODEL = "Qwen/Qwen3-0.6B"
@@ -28,8 +26,7 @@ class Generator:
         Args:
             model_name: Hugging Face model id.
         """
-        os.environ.setdefault("HF_HOME",
-                              str(Path.cwd() / ".cache" / "huggingface"))
+        use_local_hf_cache()
         # imported here because they are slow, search doesn't need them
         try:
             import torch

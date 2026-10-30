@@ -1,12 +1,12 @@
 """Searching the BM25 and embedding indexes."""
 
 import json
+import threading
 from pathlib import Path
-from typing import Literal, get_args
+from typing import TYPE_CHECKING, Literal, get_args
 
 import bm25s
 import numpy as np
-from sentence_transformers import SentenceTransformer
 
 from src.config import (BM25_DIR, CHUNKS_FILE, EMBEDDINGS_FILE, META_FILE,
                         QUERY_CACHE_FILE, RRF_C, RRF_POOL)
@@ -14,6 +14,9 @@ from src.io_utils import RagError, load_model
 from src.models import Chunk, IndexMeta, MinimalSource
 from src.retrieval.embedder import embed, load_embedder
 from src.retrieval.tokenizer import tokenize
+
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
 
 Method = Literal["bm25", "semantic", "hybrid"]
 METHODS: tuple[str, ...] = get_args(Method)
@@ -56,11 +59,12 @@ def load_embeddings(path: Path, num_chunks: int) -> np.ndarray:
     return np.asarray(vectors, dtype=np.float32)
 
 
-def load_query_cache(path: Path) -> dict[str, list[int]]:
+def load_query_cache(path: Path, num_chunks: int) -> dict[str, list[int]]:
     """Load the saved query results, empty if missing or unreadable.
 
     Args:
         path: The query_cache.json file.
+        num_chunks: Number of chunks, larger ids are dropped.
 
     Returns:
         Chunk ids best first, by cache key.
@@ -73,8 +77,11 @@ def load_query_cache(path: Path) -> dict[str, list[int]]:
         return {}
     if not isinstance(data, dict):
         return {}
-    return {key: [int(i) for i in ids] for key, ids in data.items()
-            if isinstance(ids, list)}
+    # an entry with a bad id is dropped, it is just searched again
+    return {key: ids for key, ids in data.items()
+            if isinstance(ids, list)
+            and all(isinstance(i, int) and 0 <= i < num_chunks
+                    for i in ids)}
 
 
 def rrf(rankings: list[list[int]], k: int, c: int = RRF_C) -> list[int]:
@@ -120,11 +127,13 @@ class Retriever:
         self.embeddings = embeddings
         self.embed_model = embed_model
         # loaded on the first semantic search only
-        self._embedder: SentenceTransformer | None = None
+        self._embedder: "SentenceTransformer | None" = None
         self.cache_path = cache_path
         # "method:k:query" -> chunk ids best first
         self.query_cache: dict[str, list[int]] = (
-            load_query_cache(cache_path) if cache_path else {})
+            load_query_cache(cache_path, len(chunks)) if cache_path else {})
+        # the API searches from several threads, the cache is shared
+        self._lock = threading.Lock()
 
     @classmethod
     def load(cls, index_dir: str | Path) -> "Retriever":
@@ -177,22 +186,23 @@ class Retriever:
         if not queries or k <= 0:
             return [[] for _ in queries]
         keys = [f"{method}:{k}:{query}" for query in queries]
-        # dict keeps order and drops repeated questions
-        missing = list(dict.fromkeys(
-            query for query, key in zip(queries, keys)
-            if key not in self.query_cache))
-        if missing:
-            if method == "semantic":
-                ranked = self._semantic_ids(missing, k)
-            elif method == "hybrid":
-                ranked = self._hybrid_ids(missing, k)
-            else:
-                ranked = self._bm25_ids(missing, k)
-            for query, ids in zip(missing, ranked):
-                self.query_cache[f"{method}:{k}:{query}"] = ids
-            self._save_cache()
-        return [[self.chunks[i].to_source() for i in self.query_cache[key]]
-                for key in keys]
+        with self._lock:
+            # dict keeps order and drops repeated questions
+            missing = list(dict.fromkeys(
+                query for query, key in zip(queries, keys)
+                if key not in self.query_cache))
+            if missing:
+                if method == "semantic":
+                    ranked = self._semantic_ids(missing, k)
+                elif method == "hybrid":
+                    ranked = self._hybrid_ids(missing, k)
+                else:
+                    ranked = self._bm25_ids(missing, k)
+                for query, ids in zip(missing, ranked):
+                    self.query_cache[f"{method}:{k}:{query}"] = ids
+                self._save_cache()
+            found = [self.query_cache[key] for key in keys]
+        return [[self.chunks[i].to_source() for i in ids] for ids in found]
 
     def search(self, query: str, k: int,
                method: Method = "bm25") -> list[MinimalSource]:

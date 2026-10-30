@@ -25,6 +25,7 @@ def _report_errors(func: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
+        """Run the command, report its errors."""
         try:
             return func(*args, **kwargs)
         except RagError as exc:
@@ -85,10 +86,12 @@ class RagCLI:
     def index(self, max_chunk_size: int = DEFAULT_MAX_CHUNK_SIZE,
               raw_dir: str = DEFAULT_RAW_DIR,
               index_dir: str = DEFAULT_INDEX_DIR,
-              embed: bool = True) -> None:
+              embed: bool = True, full: bool = False) -> None:
         """Chunk every file of raw_dir and save the index to index_dir.
 
-        Use --noembed to skip the semantic index (faster).
+        Only new or changed files are chunked and embedded again. Use
+        --full to rebuild everything (e.g. after changing the chunker)
+        and --noembed to skip the semantic index (faster).
         """
         if (isinstance(max_chunk_size, bool)
                 or not isinstance(max_chunk_size, int)
@@ -99,9 +102,22 @@ class RagCLI:
             )
         raw_dir = _check_path(raw_dir, "raw_dir")
         index_dir = _check_path(index_dir, "index_dir")
-        meta = build_index(raw_dir, index_dir, max_chunk_size, bool(embed))
+        meta, changes = build_index(raw_dir, index_dir, max_chunk_size,
+                                    bool(embed), bool(full))
+        if changes.up_to_date:
+            print(f"Index is up to date ({meta.num_chunks} chunks from "
+                  f"{meta.num_files} files), nothing to do.")
+            return
         print(f"Indexed {meta.num_chunks} chunks from {meta.num_files} "
-              "files.")
+              f"files: {len(changes.changed)} new or changed, "
+              f"{changes.reused} unchanged, {len(changes.removed)} removed.")
+        for path in changes.changed[:10]:
+            print(f"  re-indexed {path}")
+        if len(changes.changed) > 10:
+            print(f"  ... and {len(changes.changed) - 10} more")
+        if meta.embed_model is not None:
+            print(f"Embedded {changes.embedded} of {meta.num_chunks} "
+                  "chunks, the others were reused.")
         if meta.embed_model is None:
             print("No semantic index (embeddings) was built.")
         if meta.skipped_files:

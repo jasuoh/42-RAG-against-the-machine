@@ -1,5 +1,6 @@
-"""JSON helpers for the CLI."""
+"""Shared helpers: user errors, JSON files and the model cache."""
 
+import os
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
@@ -7,6 +8,15 @@ from pydantic import BaseModel, ValidationError
 
 class RagError(Exception):
     """Error shown to the user without a traceback."""
+
+
+def use_local_hf_cache() -> None:
+    """Keep Hugging Face downloads in .cache/huggingface of the repo.
+
+    Must run before huggingface_hub is imported, it reads HF_HOME once.
+    """
+    os.environ.setdefault("HF_HOME",
+                          str(Path.cwd() / ".cache" / "huggingface"))
 
 
 def load_model[M: BaseModel](path: str | Path, model: type[M]) -> M:

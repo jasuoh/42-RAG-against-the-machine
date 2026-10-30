@@ -71,6 +71,8 @@ class IndexMeta(BaseModel):
     skipped_files: list[str]
     # None when the index has no embeddings
     embed_model: str | None = None
+    # file path -> sha256 of its content, to find changed files
+    file_hashes: dict[str, str] = Field(default_factory=dict)
 
 
 class Chunk(BaseModel):
