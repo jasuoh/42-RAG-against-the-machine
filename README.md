@@ -7,13 +7,17 @@
 A Retrieval-Augmented Generation (RAG) system that answers questions about the
 [vLLM](https://github.com/vllm-project/vllm) codebase (v0.10.1).
 
-The repository is split into chunks and indexed with **BM25**. For a question,
-the system returns the most relevant **source locations** (file path and
-character span), then passes their text to **Qwen/Qwen3-0.6B**, which writes an
-answer grounded in those snippets. Retrieval quality is measured with
-**recall@k** against a ground-truth dataset.
+The repository is split into chunks and indexed twice: with **BM25** (lexical)
+and with **sentence embeddings** (semantic). For a question, the system returns
+the most relevant **source locations** (file path and character span), found
+by BM25, by embeddings or by both fused together, then passes their text to
+**Qwen/Qwen3-0.6B**, which writes an answer grounded in those snippets.
+Retrieval quality is measured with **recall@k** against a ground-truth dataset.
 
 Everything runs locally on a CPU: no API, no GPU.
+
+All five bonuses are implemented: semantic embeddings, hybrid retrieval,
+incremental indexing, caching and a local HTTP API.
 
 ## Instructions
 
@@ -21,7 +25,7 @@ Everything runs locally on a CPU: no API, no GPU.
 
 - Python 3.12+
 - [uv](https://docs.astral.sh/uv/)
-- ~2 GB of free disk space (CPU PyTorch and the Qwen model weights)
+- ~2 GB of free disk space (CPU PyTorch, the Qwen and MiniLM model weights)
 
 ### Installation
 
@@ -30,7 +34,8 @@ make install          # uv sync
 ```
 
 All downloads stay inside the repository: Python packages in `.cache/uv`,
-the model in `.cache/huggingface` (downloaded on the first `answer` call).
+the models in `.cache/huggingface` (MiniLM on the first `index`, Qwen on the
+first `answer` call).
 
 ### Usage
 
@@ -39,17 +44,24 @@ the Makefile with `make run ARGS="<command> [options]"`.
 
 | Command | Description |
 |---|---|
-| `index [--max_chunk_size 2000]` | Chunk `data/raw/` and save the index to `data/processed/` |
+| `index [--max_chunk_size 2000] [--full] [--noembed]` | Chunk `data/raw/` and save the index to `data/processed/`, only re-indexing changed files |
 | `search <query> [--k 10]` | Print the top-k sources for one question |
 | `search_dataset --dataset_path <file> --save_directory <dir> [--k 10]` | Search every question of a dataset, write `StudentSearchResults` |
 | `answer <query> [--k 10]` | Retrieve sources and generate an answer for one question |
 | `answer_dataset --student_search_results_path <file> --save_directory <dir>` | Generate answers for saved search results, write `StudentSearchResultsAndAnswer` |
 | `evaluate --student_search_results_path <file> --dataset_path <file>` | Print recall@1/3/5/10 against a ground-truth dataset |
-| `serve [--port 8000]` | Start the local HTTP API (bonus), see [Local HTTP API](#local-http-api) |
+| `serve [--port 8080]` | Start the local HTTP API, see [Local HTTP API](#local-http-api) |
 
-Optional options: `--index_dir` (all search and answer commands), `--raw_dir`
-(`index`), `--model_name` (answer commands and `serve`, default
-`Qwen/Qwen3-0.6B`, see [Other LLM models](#other-llm-models)).
+Optional options:
+
+- `--method bm25|semantic|hybrid` (`search`, `search_dataset`, `answer`,
+  default `bm25`), see [Retrieval method](#retrieval-method),
+- `--index_dir` (all index, search and answer commands), `--raw_dir`
+  (`index`),
+- `--model_name` (answer commands and `serve`, default `Qwen/Qwen3-0.6B`, see
+  [Other LLM models](#other-llm-models)),
+- `--full` (`index`): ignore the existing index and rebuild everything,
+- `--noembed` (`index`): BM25 only, no semantic index (much faster).
 
 ### Makefile
 
@@ -66,17 +78,17 @@ Optional options: `--index_dir` (all search and answer commands), `--raw_dir`
 ## Example usage
 
 ```sh
-# 1. Build the index
+# 1. Build the index (later runs only re-index changed files)
 uv run python -m src index --max_chunk_size 2000
 
 # 2. Search one question
 uv run python -m src search "How do I load a LoRA adapter at runtime?" --k 5
 
-# 3. Search a whole dataset
+# 3. Search a whole dataset, here with hybrid retrieval
 uv run python -m src search_dataset \
     --dataset_path data/datasets/UnansweredQuestions/dataset_docs_public.json \
     --save_directory data/output/search_results/UnansweredQuestions \
-    --k 10
+    --k 10 --method hybrid
 
 # 4. Measure recall@k
 uv run python -m src evaluate \
@@ -112,52 +124,25 @@ LoRA adapter in vLLM?" --k 2`:
 }
 ```
 
-## Local HTTP API
-
-The `serve` command exposes search and answering over HTTP, so the system can
-be used by any program, not only through the CLI.
-
-```sh
-uv run python -m src serve --port 8000     # or: make run ARGS="serve"
-```
-
-The server only listens on `127.0.0.1`. The index is loaded once at startup
-(a missing index fails before the server starts), the model on the first
-`/answer` call, and both stay in memory for every following request.
-
-| Endpoint | Body | Response |
-|---|---|---|
-| `POST /search` | `{"query": str, "k": int = 10}` | `MinimalSearchResults` |
-| `POST /answer` | `{"query": str, "k": int = 10}` | `MinimalAnswer` |
-
-```sh
-curl -X POST localhost:8000/search -H "Content-Type: application/json" \
-     -d '{"query": "How do I load a LoRA adapter at runtime?", "k": 3}'
-```
-
-Interactive documentation, where every endpoint can be tried from the
-browser, is generated at `http://127.0.0.1:8000/docs`.
-
-- **Validation:** an empty query, a non-integer or non-positive `k`, or broken
-  JSON is rejected with `422`, before any search runs.
-- **Errors:** a model that cannot be loaded returns `503` with the error
-  message; `/search` keeps working.
-- **Concurrency:** answers are generated one at a time, since parallel
-  generation on a CPU is not faster.
-
 ## System architecture
 
 ```
-                 ┌───────────── index ─────────────┐
-data/raw ──▶ loader ──▶ chunkers ──▶ tokenizer ──▶ BM25 ──▶ data/processed/
-                                                             ├─ bm25/
-                                                             ├─ chunks.jsonl
-                                                             └─ meta.json
+                 ┌──────────────────── index ────────────────────┐
+data/raw ──▶ loader ──▶ sha256 per file ──▶ changed? ──yes──▶ chunkers ─┐
+                                               │                         │
+                                               no: reuse old chunks ─────┤
+                                                                         ▼
+                        data/processed/ ◀── BM25 (all chunks) + MiniLM (new chunks only)
+                        ├─ bm25/            ├─ embeddings.npy
+                        ├─ chunks.jsonl     ├─ meta.json (+ file hashes)
+                        └─ query_cache.json
 
-                 ┌──────────── search ─────────────┐
-question ──▶ tokenizer ──▶ BM25 top-k ──▶ chunk ids ──▶ MinimalSource list
+                 ┌──────────────────── search ───────────────────┐
+question ──▶ cache? ──no──▶ BM25 top-k ─────────┐
+                 │          MiniLM cosine top-k ─┴─▶ RRF (hybrid) ──▶ chunk ids
+                 yes ─────────────────────────────────────────────────▶ chunk ids ──▶ MinimalSource list
 
-                 ┌──────────── answer ─────────────┐
+                 ┌──────────────────── answer ───────────────────┐
 sources ──▶ re-read spans ──▶ token budget ──▶ prompt ──▶ Qwen3-0.6B ──▶ answer
 ```
 
@@ -166,9 +151,10 @@ sources ──▶ re-read spans ──▶ token budget ──▶ prompt ──�
 | `src/ingest/loader.py` | Finds `.py` and `.md` files, reads them with exact offsets |
 | `src/ingest/python_chunker.py`, `markdown_chunker.py` | One chunking strategy per file type |
 | `src/ingest/splitting.py` | Shared splitter setup and span verification |
-| `src/indexer.py` | Chunks the corpus, builds and saves the BM25 index |
+| `src/indexer.py` | Incremental indexing: hashes files, reuses unchanged chunks and vectors, builds and saves BM25 and embeddings |
 | `src/retrieval/tokenizer.py` | The single tokenizer used for indexing and search |
-| `src/retrieval/retriever.py` | Loads the index and runs batched BM25 search |
+| `src/retrieval/embedder.py` | Loads MiniLM and turns texts into unit vectors |
+| `src/retrieval/retriever.py` | Loads the index, runs BM25, semantic or hybrid search, caches query results |
 | `src/generation/context.py` | Re-reads source spans and fits them into the token budget |
 | `src/generation/prompt.py` | System prompt and context formatting |
 | `src/generation/generator.py` | Loads Qwen and generates the answer |
@@ -207,8 +193,18 @@ functions and documentation sections stay together when they fit.
 
 ## Retrieval method
 
-Retrieval uses **BM25** ([bm25s](https://github.com/xhluca/bm25s)), a lexical
-ranking function. A chunk scores points for every query token it contains:
+Three methods, chosen with `--method` (CLI) or `"method"` (API):
+
+| Method | How | Strength |
+|---|---|---|
+| `bm25` (default) | lexical, shared words | exact identifiers and option names, instant |
+| `semantic` | cosine similarity of MiniLM embeddings | paraphrases, synonyms |
+| `hybrid` | both rankings fused with RRF | best recall, see [Performance analysis](#performance-analysis) |
+
+### BM25 (lexical)
+
+[bm25s](https://github.com/xhluca/bm25s) ranks chunks by the query tokens they
+contain:
 
 - **IDF:** rare tokens (`lora`) count more than common ones (`model`),
 - **TF saturation (`k1`):** repeating a token helps, but less and less,
@@ -228,6 +224,109 @@ Details:
 - **Zero scores are dropped:** a chunk with score 0 shares no token with the
   question. A nonsense query returns no sources instead of random ones, and
   the LLM is not called.
+
+### Semantic (bonus)
+
+Each chunk (with its file path, like for BM25) is embedded with
+[`sentence-transformers/all-MiniLM-L6-v2`](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2),
+a 22 M parameter model that runs on a CPU, into a 384-dimensional vector.
+
+- Vectors are normalised to length 1, so the cosine similarity of a question
+  with **every** chunk is a single matrix product
+  (`queries @ embeddings.T`).
+- `np.argpartition` picks the k best without sorting all 14,543 scores, then
+  only those k are sorted.
+- The matrix is saved as `embeddings.npy`, row *i* = chunk *i*.
+- The model is loaded on the first semantic search only, so BM25 searches
+  never pay for it.
+
+### Hybrid (bonus)
+
+BM25 scores and cosine similarities are on different scales and cannot be
+added. **Reciprocal Rank Fusion** only uses the ranks: every list gives each
+chunk `1 / (60 + rank)`, and the chunks with the largest sum win.
+
+- A chunk ranked well by both methods beats one ranked first by only one.
+- Each method contributes `max(3k, 50)` candidates, so the two lists overlap.
+
+## Incremental indexing (bonus)
+
+`index` only re-chunks and re-embeds the files that changed since the last
+run. Embedding is by far the slowest step, so this turns minutes into seconds.
+
+1. Every file is hashed (sha256 of its content). The hashes are saved in
+   `meta.json`.
+2. On the next run, a file with the same hash keeps its chunks and embedding
+   rows from the previous index. A new or changed file is chunked again, and
+   only its chunks go through MiniLM.
+3. Deleted files are simply not carried over.
+4. **BM25 is always rebuilt** from all chunks: the IDF of a word depends on
+   every chunk, so one new file changes every score. It takes a few seconds.
+5. If nothing changed, nothing is written and the query cache is kept.
+
+The previous index is only reused if it was built with the same
+`--max_chunk_size` and the same embedding model, otherwise everything is
+rebuilt. `meta.json` is deleted first and written last, so an interrupted run
+also forces a full rebuild. `--full` forces it manually, which is needed after
+changing the chunker or the tokenizer (file hashes cannot see code changes).
+
+```
+$ make run ARGS="index"            # after editing docs/features/lora.md
+Indexed 14543 chunks from 1941 files: 1 new or changed, 1940 unchanged, 0 removed.
+  re-indexed data/raw/vllm-0.10.1/docs/features/lora.md
+Embedded 15 of 14543 chunks, the others were reused.
+```
+
+## Caching (bonus)
+
+- **Index:** everything that is slow to compute is saved once in
+  `data/processed/` (BM25 matrix, chunks, embeddings) and only loaded at
+  startup. Heavy libraries (`torch`, `transformers`, `sentence-transformers`)
+  are imported lazily, so a BM25 `search` starts in ~0.7 s.
+- **Query results:** each result is stored as chunk ids in
+  `query_cache.json`, under the key `method:k:query`. A repeated question is
+  answered without running BM25 or MiniLM, and the cache survives restarts.
+- **Invalidation:** the cache is deleted whenever the index changes, since
+  chunk ids shift. Broken entries (unknown ids, unreadable file) are ignored
+  and searched again.
+- **Thread safety:** the HTTP API searches from several threads, so cache
+  lookups and writes happen under a lock.
+
+## Local HTTP API (bonus)
+
+The `serve` command exposes search and answering over HTTP, so the system can
+be used by any program, not only through the CLI.
+
+```sh
+uv run python -m src serve --port 8080     # or: make run ARGS="serve"
+```
+
+The server only listens on `127.0.0.1`. The index is loaded once at startup
+(a missing index fails before the server starts), the models on first use, and
+everything stays in memory for every following request.
+
+| Endpoint | Body | Response |
+|---|---|---|
+| `POST /search` | `{"query": str, "k": int = 10, "method": "bm25" \| "semantic" \| "hybrid" = "bm25"}` | `MinimalSearchResults` |
+| `POST /answer` | same as `/search` | `MinimalAnswer` |
+
+```sh
+curl -X POST localhost:8080/search -H "Content-Type: application/json" \
+     -d '{"query": "How do I load a LoRA adapter at runtime?", "k": 3, "method": "hybrid"}'
+```
+
+Interactive documentation, where every endpoint can be tried from the
+browser, is generated at `http://127.0.0.1:8080/docs`.
+
+- **Validation:** an empty query, a non-integer or non-positive `k`, an
+  unknown method or broken JSON is rejected with `422`, before any search
+  runs.
+- **Errors:** a model that cannot be loaded, or a semantic search on an index
+  without embeddings, returns `503` with the error message; BM25 `/search`
+  keeps working.
+- **Concurrency:** searches run in parallel (tested with 40 simultaneous
+  requests); answers are generated one at a time, since parallel generation
+  on a CPU is not faster.
 
 ## Answer generation
 
@@ -281,15 +380,28 @@ uv run python -m src serve --model_name LiquidAI/LFM2-1.2B
 
 ## Performance analysis
 
-Measured on the public datasets with the provided moulinette
-(`--k 10 --max_context_length 2000`), default chunk size 2000.
+Measured on the public datasets with `search_dataset --k 10` and `evaluate`,
+default chunk size 2000.
 
-| Dataset | Recall@1 | Recall@3 | Recall@5 | Recall@10 | Required @5 |
-|---|---|---|---|---|---|
-| Docs (100 questions) | 0.61 | 0.77 | **0.83** | 0.85 | 0.80 |
-| Code (99 questions) | 0.35 | 0.54 | **0.58** | 0.66 | 0.50 |
+### Retrieval methods
 
-Effect of indexing the file path (recall@5):
+| Method | Docs R@1 | Docs R@3 | Docs R@5 | Docs R@10 | Code R@1 | Code R@3 | Code R@5 | Code R@10 |
+|---|---|---|---|---|---|---|---|---|
+| `bm25` | **0.61** | **0.77** | **0.83** | 0.85 | **0.35** | 0.54 | 0.58 | 0.66 |
+| `semantic` | 0.40 | 0.56 | 0.67 | 0.72 | 0.25 | 0.38 | 0.44 | 0.54 |
+| `hybrid` | 0.55 | 0.76 | **0.83** | **0.90** | 0.34 | **0.59** | **0.67** | **0.74** |
+| *required @5* | | | *0.80* | | | | *0.50* | |
+
+- **Semantic alone is worse than BM25.** MiniLM was trained on natural
+  language, not on code; it also only reads the first 256 tokens of a chunk,
+  and many questions name exact identifiers that only BM25 matches.
+- **Hybrid is still the best**, especially on code (recall@5 +0.09,
+  recall@10 +0.08): the two methods make different mistakes, so the right
+  chunk is often near the top of at least one list.
+- BM25 stays the default: it is already above the required recall, needs no
+  model and answers in milliseconds.
+
+### Indexing the file path (BM25, recall@5)
 
 | Variant | Docs | Code |
 |---|---|---|
@@ -309,12 +421,20 @@ Other experiments (not kept in the final version, for simplicity):
 | Chunk sizes 500–1500 instead of 2000 | ±0.03, no clear gain |
 | BM25 `k1` / `b` tuning | ±0.01, within noise |
 
-Speed (CPU, 14,543 chunks from 1,941 files):
+### Speed
+
+CPU, 14,543 chunks from 1,941 files. The embedding timings were measured on a
+heavily loaded machine (another job using most cores) and are an upper bound.
 
 | Step | Time | Limit |
 |---|---|---|
-| `index` | ~4 s | 5 min |
-| `search_dataset`, 100 questions | < 1 s | 90 s for 200 |
+| `index --noembed` (BM25 only) | ~4 s | 5 min |
+| `index`, first run (BM25 + embeddings) | ~11 min (loaded machine) | 5 min |
+| `index`, one file changed | ~13 s | – |
+| `index`, nothing changed | ~2.5 s | – |
+| `search_dataset` `bm25`, 100 questions | < 1 s | 90 s for 200 |
+| `search_dataset` `hybrid`, 100 questions | ~10 s | 90 s for 200 |
+| `search_dataset`, repeated (query cache) | ~0.7 s | – |
 | `answer`, one question | ~10 s | – |
 
 Code questions are harder than docs questions: they often describe behaviour
@@ -326,23 +446,32 @@ in plain English, while the code uses identifiers (`load_lora_adapter`,
 - **BM25 over TF-IDF:** term saturation and length normalisation give better
   rankings on chunks of different sizes, and `bm25s` scores a whole batch of
   queries in milliseconds.
-- **Lexical retrieval only:** exact identifiers and option names are frequent
-  in questions about a codebase, and BM25 needs no model, no GPU and indexes
-  in seconds.
+- **BM25 as default, embeddings as an option:** exact identifiers and option
+  names are frequent in questions about a codebase, and BM25 needs no model.
+  Embeddings and hybrid search are available with `--method` when recall
+  matters more than speed.
+- **RRF instead of score averaging:** BM25 scores are unbounded, cosine
+  similarities lie in [-1, 1]. Ranks need no normalisation.
+- **No vector database:** 14,543 × 384 floats are 22 MB. A numpy matrix
+  product over all of them takes milliseconds, so ChromaDB or FAISS would only
+  add a dependency.
 - **Spans, not text, as the result:** the grader compares file paths and
   character ranges, so every step (reading, chunking, verification, re-reading)
   is built to keep offsets exact.
-- **Separate index files:** `chunks.jsonl` line *i* is BM25 document *i*. On
-  load, the retriever checks both have the same size and asks to rebuild
-  otherwise.
-- **Lazy imports:** `torch` and `transformers` are only imported by the answer
-  commands, so `search` starts fast.
+- **Separate index files:** line *i* of `chunks.jsonl`, document *i* in BM25
+  and row *i* of `embeddings.npy` are the same chunk. On load, the retriever
+  checks that the sizes match and asks to rebuild otherwise.
+- **Content hashes for incremental indexing:** a hash only changes when the
+  content does; a modification time also changes on `touch` or `git checkout`.
+- **Lazy imports:** `torch`, `transformers` and `sentence-transformers` are
+  only imported when a model is needed, so `search` starts fast.
 - **Error handling:** every command is wrapped by one decorator that turns
   exceptions into a short message and exit code 1. Arguments (`k`, paths,
-  chunk size, empty queries) are validated before any work is done, and JSON
-  inputs are validated by pydantic.
+  chunk size, method, empty queries) are validated before any work is done,
+  and JSON inputs are validated by pydantic.
 - **Reproducibility:** files are indexed in sorted order and generation is
-  greedy, so the same input always gives the same output.
+  greedy, so the same input always gives the same output. An incremental
+  index gives the same chunks as a full rebuild.
 
 ## Challenges faced
 
@@ -354,10 +483,16 @@ in plain English, while the code uses identifiers (`load_lora_adapter`,
   verifying every span against the original content.
 - **Vocabulary mismatch:** questions paraphrase, the code uses identifiers.
   Indexing the file path was the simplest improvement; identifier splitting
-  and stemming were tested (see above).
+  and stemming were tested (see above), hybrid retrieval helps the most.
 - **Stale index:** an index built by an older version gave misleadingly low
-  scores. The index must be rebuilt after any change to chunking or
-  tokenization.
+  scores. The index must be rebuilt (`--full`) after any change to chunking
+  or tokenization.
+- **Model cache location:** `huggingface_hub` reads `HF_HOME` once, when it is
+  imported. Importing `sentence-transformers` at the top of a module made it
+  download into `~/.cache` before the project could set the variable. Fixed by
+  setting `HF_HOME` first and importing model libraries lazily.
+- **Shared state in the API:** parallel requests wrote the query cache at the
+  same time. Fixed with a lock in the retriever.
 - **Small model:** Qwen3-0.6B tends to repeat itself or answer without
   context. Handled with a repetition penalty, a strict system prompt and no
   model call when no source is found.
@@ -367,10 +502,12 @@ in plain English, while the code uses identifiers (`load_lora_adapter`,
 - [vLLM documentation](https://docs.vllm.ai/)
 - Lewis et al., [Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks](https://arxiv.org/abs/2005.11401) (2020)
 - Robertson & Zaragoza, *The Probabilistic Relevance Framework: BM25 and Beyond* (2009), and [Okapi BM25 on Wikipedia](https://en.wikipedia.org/wiki/Okapi_BM25)
+- Cormack, Clarke & Büttcher, *Reciprocal Rank Fusion outperforms Condorcet and individual Rank Learning Methods* (SIGIR 2009)
+- Reimers & Gurevych, [Sentence-BERT](https://arxiv.org/abs/1908.10084) (2019), and the [all-MiniLM-L6-v2 model card](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2)
 - [bm25s](https://github.com/xhluca/bm25s) documentation
 - [LangChain text splitters](https://python.langchain.com/docs/concepts/text_splitters/)
 - [Hugging Face Transformers](https://huggingface.co/docs/transformers) and the [Qwen3-0.6B model card](https://huggingface.co/Qwen/Qwen3-0.6B)
-- [Python Fire](https://github.com/google/python-fire), [pydantic](https://docs.pydantic.dev/), [uv](https://docs.astral.sh/uv/)
+- [Python Fire](https://github.com/google/python-fire), [pydantic](https://docs.pydantic.dev/), [FastAPI](https://fastapi.tiangolo.com/), [uv](https://docs.astral.sh/uv/)
 
 ### AI usage
 
@@ -379,9 +516,13 @@ Claude (Anthropic) was used as an assistant during this project for:
 - refactoring: shortening docstrings and simplifying type hints,
 - implementing the `evaluate` command (IoU matching and recall@k) and checking
   it against the moulinette,
+- reviewing the code for bugs and fixing them (lazy model imports for the
+  Hugging Face cache location, thread-safe query cache, validation of cached
+  ids),
 - running retrieval experiments (file path indexing, identifier splitting,
-  stemming, AST chunking, chunk sizes, BM25 parameters),
-- explaining concepts (BM25, recall@k, IoU, AST, RAG) and reviewing the
+  stemming, AST chunking, chunk sizes, BM25 parameters) and measuring the
+  three retrieval methods,
+- explaining concepts (BM25, recall@k, IoU, AST, RAG, RRF) and reviewing the
   project against the subject,
 - drafting this README.
 
