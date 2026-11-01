@@ -1,7 +1,5 @@
 """Chunking of Python files."""
 
-# TODO: replace with an ast based chunker
-
 from langchain_text_splitters import Language
 
 from src.ingest.splitting import make_splitter, split_to_chunks

@@ -70,10 +70,28 @@ Optional options:
 | `install` | Install the dependencies with uv |
 | `run` | Run the CLI with `ARGS` |
 | `debug` | Run the CLI under `pdb` |
+| `index` | Index `data/raw/` into `data/processed/`, BM25 only (`--noembed`) |
+| `index_embed` | Same with embeddings, needed for `METHOD=semantic` / `hybrid` |
+| `search` / `answer` | Search / answer `QUERY` |
+| `search_dataset` | Search the public `DATASET`, save to `data/output/search_results/` |
+| `evaluate` | Recall@k of those search results against the answered dataset |
+| `answer_dataset` | Answer those search results, save to `data/output/search_results_and_answer/` |
+| `serve` | Start the local HTTP API |
 | `clean` | Remove `__pycache__` and `.mypy_cache` |
 | `fclean` | `clean` + remove `.venv`, `.cache`, the index and the outputs |
 | `lint` | `flake8` + `mypy` with the required flags (set in `pyproject.toml`) |
 | `lint-strict` | `flake8` + `mypy --strict` |
+
+The shortcut rules read these variables (defaults in brackets): `QUERY`,
+`K` (`10`), `METHOD` (`bm25`), `DATASET` (`docs` or `code`), and `ARGS` for
+any other option.
+
+```sh
+make index
+make search_dataset DATASET=code
+make evaluate DATASET=code
+make search QUERY="How do I enable prefix caching?" K=5
+```
 
 ## Example usage
 
@@ -86,14 +104,14 @@ uv run python -m src search "How do I load a LoRA adapter at runtime?" --k 5
 
 # 3. Search a whole dataset, here with hybrid retrieval
 uv run python -m src search_dataset \
-    --dataset_path data/datasets/UnansweredQuestions/dataset_docs_public.json \
+    --dataset_path data/datasets_public/public/UnansweredQuestions/dataset_docs_public.json \
     --save_directory data/output/search_results/UnansweredQuestions \
     --k 10 --method hybrid
 
 # 4. Measure recall@k
 uv run python -m src evaluate \
     --student_search_results_path data/output/search_results/UnansweredQuestions/dataset_docs_public.json \
-    --dataset_path data/datasets/AnsweredQuestions/dataset_docs_public.json
+    --dataset_path data/datasets_public/public/AnsweredQuestions/dataset_docs_public.json
 
 # 5. Generate answers
 uv run python -m src answer_dataset \
@@ -417,7 +435,6 @@ Other experiments (not kept in the final version, for simplicity):
 |---|---|
 | Splitting `snake_case` / `CamelCase` identifiers into parts | Code recall@5 up to 0.70 |
 | Same + Snowball stemming | Code recall@5 up to 0.85 |
-| AST-based Python chunker (one chunk per function / class / method) | Code recall@5 0.64 |
 | Chunk sizes 500–1500 instead of 2000 | ±0.03, no clear gain |
 | BM25 `k1` / `b` tuning | ±0.01, within noise |
 
@@ -520,9 +537,9 @@ Claude (Anthropic) was used as an assistant during this project for:
   Hugging Face cache location, thread-safe query cache, validation of cached
   ids),
 - running retrieval experiments (file path indexing, identifier splitting,
-  stemming, AST chunking, chunk sizes, BM25 parameters) and measuring the
+  stemming, chunk sizes, BM25 parameters) and measuring the
   three retrieval methods,
-- explaining concepts (BM25, recall@k, IoU, AST, RAG, RRF) and reviewing the
+- explaining concepts (BM25, recall@k, IoU, RAG, RRF) and reviewing the
   project against the subject,
 - drafting this README.
 
